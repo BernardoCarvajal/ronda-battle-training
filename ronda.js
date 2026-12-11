@@ -11,16 +11,29 @@ function routeTo(goal) {
   const distance = new Int32Array(size).fill(-1);
   const next = new Int32Array(size).fill(-1);
   const queue = new Int32Array(size);
-  const end = cell(goal.x, goal.y);
-  queue[0] = end;
-  distance[end] = 0;
-  let count = 1;
+  let count = 0;
+  const gx = goal.x / TILE, gy = goal.y / TILE, radius = goal.radius / TILE * 0.85;
+  for (let y = Math.max(0, Math.floor(gy-radius)); y < Math.min(grid.height,gy+radius); y++) {
+    for (let x = Math.max(0, Math.floor(gx-radius)); x < Math.min(grid.width,gx+radius); x++) {
+      const i = y * grid.width + x;
+      if (speedByTile[grid.terrain[i]] && Math.hypot(x+0.5-gx,y+0.5-gy) <= radius) {
+        queue[count++] = i;
+        distance[i] = 0;
+      }
+    }
+  }
   for (let head = 0; head < count; head++) {
     const here = queue[head];
     const col = here % grid.width;
     const neighbors = [here - grid.width, here + grid.width];
     if (col > 0) neighbors.push(here - 1);
     if (col + 1 < grid.width) neighbors.push(here + 1);
+    for (const dx of [-1,1]) {
+      if (col+dx<0 || col+dx>=grid.width || !speedByTile[grid.terrain[here+dx]]) continue;
+      for (const dy of [-grid.width, grid.width]) {
+        if (speedByTile[grid.terrain[here+dy]]) neighbors.push(here+dx+dy);
+      }
+    }
     for (const n of neighbors) {
       if (n < 0 || n >= size || distance[n] >= 0 || !speedByTile[grid.terrain[n]]) continue;
       distance[n] = distance[here] + 1;
@@ -31,8 +44,21 @@ function routeTo(goal) {
   return { distance, next };
 }
 
+function clearRay(x,y,n) {
+  const dx = (n%grid.width + 0.5)-x, dy = (Math.floor(n/grid.width)+0.5)-y;
+  const steps = Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))*2);
+  for (let k=1;k<=steps;k++) {
+    const tx=x+dx*k/steps, ty=y+dy*k/steps;
+    for (const off of [-0.16,0.16]) {
+      if (!speedByTile[grid.terrain[Math.floor(ty+off)*grid.width+Math.floor(tx+off)]] ||
+          !speedByTile[grid.terrain[Math.floor(ty+off)*grid.width+Math.floor(tx-off)]]) return false;
+    }
+  }
+  return true;
+}
+
 globalThis.controller = {
-  draft() { return ["apc", "apc", "apc", "apc"]; },
+  draft() { return ["scout", "mbt", "apc", "apc"]; },
   hello(h) {
     grid = h.map;
     team = h.side;
@@ -53,22 +79,27 @@ globalThis.controller = {
           if (d < best) { best = d; closest = contact; }
         }
         order.aimAt = [closest.x, closest.y];
-        order.fire = piece.reload === 0;
+        order.fire = piece.reload === 0 ? order.aimAt : false;
       }
       let bestScore = -1, chosen = -1;
       const start = cell(piece.x, piece.y);
       for (const [i, goal] of obs.objectives.entries()) {
         const steps = routes[i].distance[start];
         if (steps < 0) continue;
-        const priority = goal.owner === team ? 0.5 : 1;
-        const score = priority * goal.weight / ((5 + steps) * (1 + occupancy[i]));
+        const priority = 1;
+        const score = priority * goal.weight / ((5 + steps) * (1 + 100 * occupancy[i]));
         if (score > bestScore) { chosen = i; bestScore = score; }
       }
       if (chosen < 0 || !obs.canMove) continue;
       occupancy[chosen]++;
       const goal = obs.objectives[chosen];
-      if (Math.hypot(goal.x - piece.x, goal.y - piece.y) < goal.radius * 0.65) continue;
-      const next = routes[chosen].next[start];
+      if (Math.hypot(goal.x - piece.x, goal.y - piece.y) < goal.radius * 0.9) continue;
+      let next = routes[chosen].next[start];
+      for (let look = 0; next >= 0 && look < 7; look++) {
+        const ahead = routes[chosen].next[next];
+        if (ahead < 0 || !clearRay(piece.x/TILE,piece.y/TILE,ahead)) break;
+        next = ahead;
+      }
       const x = next < 0 ? goal.x : (next % grid.width + 0.5) * TILE;
       const y = next < 0 ? goal.y : (Math.floor(next / grid.width) + 0.5) * TILE;
       const heading = Math.round(Math.atan2(y - piece.y, x - piece.x) * 2048 / Math.PI);
@@ -79,3 +110,7 @@ globalThis.controller = {
     return { tick: obs.tick, units };
   }
 };
+
+
+
+

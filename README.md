@@ -8,4 +8,5 @@ Built by BernardoCarvajal with OpenAI Codex for the Battle.training sponsored bo
 
 ## Local evaluation
 
-Against the official Season 3 starter controller, Ronda won 41 of 60 games on 30 held-out map seeds, playing both starting sides. All 60 replays verified in the official simulator. These are local results.
+Version 2 beat the official Season 3 starter controller in all 60 games on the original evaluation set and in 56 of 60 games on a separate set. Each set used 30 map seeds, with both starting sides played for every seed. All 120 replays verified. Seeds were generated as (index * 2654435761) modulo 2^32, with indices 2001 through 2030 and 9801 through 9830 respectively. These are local results.
+
