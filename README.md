@@ -21,3 +21,5 @@ The simulator used Season 3 rules s3.0.1. Each map was played twice with startin
 The panel included the starter controller, Hunter, Brawler, Holder and Random. The lead reversed on the second batch. Across both batches the versions were within one win of each other. Official performance depends on the live opponent pool.
 
 For reproduction, generate each seed with `Math.imul(index, 2654435761) >>> 0`. Use indices 150043–150162 for head-to-head games, 180039–180058 for the first panel and 205001–205040 for the second. The simulator and starter are available in the [Battle.training developer guide](https://battle.training/llms.txt).
+
+[Download the paired results](evaluation-v4.csv) for all 1,440 games in the table. Each row contains both starting sides for the same candidate, opponent and seed. The values are 1 for a win, 0 for a draw and -1 for a loss from the candidate's perspective. The CSV uses the simulator name controller for the starter.
