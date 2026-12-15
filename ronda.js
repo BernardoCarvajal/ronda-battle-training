@@ -91,9 +91,155 @@ function clearRay(x,y,n) {
   return true;
 }
 
+// Joint assignment for the four pieces and three scoring zones.
+// Reuse the route fields. Search at most 3^4 leaves per planning pass.
+const sharing = 0.02, minGain = 0, interval = 32;
+let assignment, lastPlan, roster;
+function plan(obs) {
+  const active = obs.units.filter(p => p.alive);
+  const ids = active.map(p => p.id);
+  if (obs.tick - lastPlan < interval && ids.length === roster.length &&
+      ids.every((id,i) => id === roster[i])) return assignment;
+  const n = routes.length;
+  const base = grid.family === "nature" ? 5 : 50;
+  const values = active.map(p => {
+    const start = cell(p.x,p.y);
+    return routes.map((r,j) => {
+      const d = r.distance[start];
+      return d < 0 ? 0 : obs.objectives[j].weight / (base + d);
+    });
+  });
+  const current = [];
+  const peaks = new Array(n).fill(0);
+  let best = [], bestScore = -1;
+  // A zone earns its best arrival value plus a fraction of each extra visit.
+  function visit(i,total) {
+    if (i === active.length) {
+      if (total > bestScore) { bestScore = total; best = current.slice(); }
+      return;
+    }
+    let reachable = false;
+    for (let j=0;j<n;j++) {
+      const v = values[i][j];
+      if (!v) continue;
+      reachable = true;
+      current[i] = j;
+      const prev = peaks[j];
+      peaks[j] = Math.max(v,prev);
+      visit(i+1,total + (peaks[j]-prev) + sharing*Math.min(v,prev));
+      peaks[j] = prev;
+    }
+    if (!reachable) { current[i] = -1; visit(i+1,total); }
+  }
+  // Start from the greedy allocation. Keep a valid previous choice if close.
+  const count = new Array(n).fill(0);
+  let baseline = 0;
+  for (let i=0;i<active.length;i++) {
+    let chosen = -1, top = 0;
+    for (let j=0;j<n;j++) {
+      const s = values[i][j] / (1+100*count[j]);
+      if (s>top) { top=s; chosen=j; }
+    }
+    const previous = assignment.get(ids[i]);
+    if (values[i][previous]) chosen=previous;
+    current[i]=chosen;
+    if (chosen<0) continue;
+    count[chosen]++;
+    const v=values[i][chosen], prev=peaks[chosen];
+    peaks[chosen]=Math.max(v,prev);
+    baseline += peaks[chosen]-prev + sharing*Math.min(v,prev);
+  }
+  const original=current.slice();
+  peaks.fill(0);
+  visit(0,0);
+  const pick=bestScore>baseline*(1+minGain) ? best : original;
+  assignment=new Map(ids.map((id,i)=>[id,pick[i]]));
+  lastPlan=obs.tick;
+  roster=ids;
+  return assignment;
+}
+
+// The projected window starts on arrival or when the central zone opens.
+// Speeds are fixed-point cells/tick. On nature maps graph distances count
+// grid steps; elsewhere the graph uses tenths of a terrain-adjusted cell.
+let rules, revised, plannedAt, priorIds;
+const horizon = 900, requiredGain = 0.25, cadence = 32;
+function forecast(piece, goal, distance, tick) {
+  if (distance < 0) return null;
+  const spec = rules.units[piece.kind];
+  const travel = Math.ceil(distance * (grid.family === "nature" ? 1.3 : 0.1) *
+    TILE / spec.maxSpeed);
+  const centre = goal.x === grid.width*TILE/2 && goal.y === grid.height*TILE/2;
+  const arrival = Math.max(tick + travel, centre ? rules.objectives.centreOpensAt : 0);
+  const remaining = Math.max(0, rules.maxTicks - arrival);
+  const duration = Math.min(remaining, Math.max(0, tick + horizon - arrival));
+  const perTick = goal.weight;
+  // Short-term projection plus a smaller contribution from later ticks.
+  const value = perTick * (duration + 0.04 * (remaining-duration));
+  return {arrival, remaining, value, bonus:spec.captureWeight === 2 ? value : 0};
+}
+
+// Maxima prevent double counting. The first visit starts the normal stream;
+// the first double-value visit also starts the bonus stream.
+function optimize(values, seed, n) {
+  const main = new Array(n).fill(0), extra = new Array(n).fill(0);
+  let baseline=0;
+  for (let i=0;i<seed.length;i++) {
+    const j=seed[i];
+    if (j<0) continue;
+    const v=values[i][j];
+    main[j]=Math.max(main[j],v.value);
+    extra[j]=Math.max(extra[j],v.bonus);
+  }
+  for (let j=0;j<n;j++) baseline+=main[j]+extra[j];
+  main.fill(0); extra.fill(0);
+  const current=[];
+  let best=seed, bestValue=baseline;
+  function visit(i,total) {
+    if (i===values.length) {
+      if (total>bestValue+1e-7) { bestValue=total; best=current.slice(); }
+      return;
+    }
+    let any=false;
+    // Try the baseline first so ties keep the original distribution.
+    for (let offset=0;offset<n;offset++) {
+      const j=(Math.max(0,seed[i])+offset)%n, v=values[i][j];
+      if (!v) continue;
+      any=true; current[i]=j;
+      const a=main[j], b=extra[j];
+      main[j]=Math.max(a,v.value); extra[j]=Math.max(b,v.bonus);
+      visit(i+1,total+(main[j]-a)+(extra[j]-b));
+      main[j]=a; extra[j]=b;
+    }
+    if (!any) { current[i]=-1; visit(i+1,total); }
+  }
+  visit(0,0);
+  return bestValue>baseline*(1+requiredGain) ? best : seed;
+}
+
+
+// Use the ordinary v7 routes as the reference for a potential reassignment.
+function revise(obs,reference) {
+  const pieces=obs.units.filter(p=>p.alive);
+  if (obs.tick-plannedAt<cadence && pieces.length===priorIds.length &&
+      pieces.every((p,i)=>p.id===priorIds[i])) return revised;
+  const matrix=pieces.map(p=>{
+    const start=cell(p.x,p.y);
+    return routes.map((r,j)=>forecast(p,obs.objectives[j],r.distance[start],obs.tick));
+  });
+  const seed=pieces.map(p=>reference.get(p.id) ?? -1);
+  const best=optimize(matrix,seed,routes.length);
+  priorIds=pieces.map(p=>p.id);
+  plannedAt=obs.tick;
+  revised=best===seed ? null : new Map(priorIds.map((id,i)=>[id,best[i]]));
+  return revised;
+}
+
 globalThis.controller = {
   draft() { return ["scout", "mbt", "apc", "apc"]; },
   hello(h) {
+    assignment = new Map(); lastPlan = -Infinity; roster = [];
+    rules=h.rules; plannedAt=-Infinity; priorIds=[]; revised=null;
     grid = h.map;
     team = h.side;
     speedByTile = h.rules.terrainSpeed;
@@ -103,7 +249,34 @@ globalThis.controller = {
   },
   tick(obs) {
     const units = [];
-    const occupancy = routes.map(() => 0);
+    // Use joint assignment only in cities. Keep the v4 fallback elsewhere.
+    const greedy = grid.family !== "city";
+    const occupancy = greedy ? routes.map(() => 0) : null;
+    const targets = !greedy && obs.canMove ? plan(obs) : assignment;
+    const reference = new Map();
+    if (obs.canMove) for (const piece of obs.units) {
+      if (!piece.alive) continue;
+      const start = cell(piece.x, piece.y);
+      let chosen = -1;
+      if (greedy) {
+        let bestScore = -1;
+        for (const [i, goal] of obs.objectives.entries()) {
+          const steps = routes[i].distance[start];
+          if (steps < 0) continue;
+          const baseCost = grid.family === "nature" ? 5 : 50;
+          const score = goal.weight / ((baseCost + steps) * (1 + 100 * occupancy[i]));
+          if (score > bestScore) { chosen = i; bestScore = score; }
+        }
+        if (chosen < 0) continue;
+        occupancy[chosen]++;
+      } else {
+        chosen = targets.get(piece.id);
+        if (!(chosen >= 0)) continue;
+      }
+      reference.set(piece.id,chosen);
+    }
+    const enabled = obs.canMove && obs.tick >= 1000 && obs.score[team]<obs.score[1-team];
+    const choices = (enabled && revise(obs,reference)) || reference;
     for (const piece of obs.units) {
       if (!piece.alive) continue;
       const order = { id: piece.id };
@@ -117,17 +290,9 @@ globalThis.controller = {
         order.aimAt = [closest.x, closest.y];
         order.fire = piece.reload === 0 ? order.aimAt : false;
       }
-      let bestScore = -1, chosen = -1;
-      const start = cell(piece.x, piece.y);
-      for (const [i, goal] of obs.objectives.entries()) {
-        const steps = routes[i].distance[start];
-        if (steps < 0) continue;
-        const baseCost = grid.family === "nature" ? 5 : 50;
-        const score = goal.weight / ((baseCost + steps) * (1 + 100 * occupancy[i]));
-        if (score > bestScore) { chosen = i; bestScore = score; }
-      }
-      if (chosen < 0 || !obs.canMove) continue;
-      occupancy[chosen]++;
+      const chosen = choices.get(piece.id);
+      if (!(chosen>=0) || !obs.canMove) continue;
+      const start = cell(piece.x,piece.y);
       const goal = obs.objectives[chosen];
       if (Math.hypot(goal.x - piece.x, goal.y - piece.y) < goal.radius * 0.9) continue;
       let next = routes[chosen].next[start];
