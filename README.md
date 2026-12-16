@@ -1,46 +1,60 @@
+![Ronda v17. The candidate lost 17 previously won games and gained none in a 300-game control panel.](assets/ronda.png)
+
 # Ronda
 
-Ronda is an original JavaScript controller for the [Battle.training Armor ladder](https://battle.training/bots/ronda). It uses a grid-distance map for each scoring zone and distributes its four pieces among reachable objectives.
+A JavaScript bot for the [Battle.training Armor ladder](https://battle.training/bots/ronda). Four pieces share three scoring zones. Ronda estimates when each piece can arrive and how long its side could hold a zone before changing course.
 
-Built by BernardoCarvajal with OpenAI Codex for the Battle.training sponsored bot bounty. Payment depends on qualification and sponsor approval.
+[Read the controller](ronda.js) · [Inspect the release decision](experiments/decision.md) · [Watch an official series](https://battle.training/watch?match=m_af7a87654d35)
 
-## Version 8
+## What changes when you swap sides?
 
-When Ronda trails after the first 50 seconds, it compares up to 81 ways to assign four pieces to three zones. It estimates arrival times, accounts for the central zone opening and counts overlapping scoring intervals only once. It gives full weight to the next 45 seconds and 4% weight to later points. A change requires a projected gain above 25%. That threshold applies to the estimate, not the win rate.
+![Animated trajectories of Ronda v17 on a bridge map against Hunter, losing from side zero and winning from side one.](assets/sides.gif)
 
-### Local evaluation
+The same bot lost on the left and won on the right. Each line tracks one of Ronda's pieces, sampled twice a second in the local simulator. Circles mark scoring zones. Opponents are omitted. Both runs use bridge seed `2503231965` against Hunter. That's why every map in the tests below gets two games.
 
-Each series plays one map twice with starting positions swapped. The table shows wins / losses / draws under the simulator's s3.0.1 rules. Each row uses the same seeds for every candidate in that batch.
+## Why v17 is still playing
 
-| Test | v4 | v7 | v8 |
-| --- | --- | --- | --- |
-| Directly against v4, 150 maps | — | — | 174 / 100 / 26 |
-| Directly against v7, 150 maps | — | — | 163 / 95 / 42 |
-| Five reference controllers, 20 maps | 193 / 7 / 0 | 194 / 6 / 0 | 195 / 5 / 0 |
-| Five older Ronda variants, 20 new maps | 95 / 93 / 12 | 108 / 86 / 6 | 119 / 75 / 6 |
+I ran a genetic search over 100 variants. The finalist, [v18](experiments/v18.js), won 23 paired series against v17 and lost 12. The other 265 were ties. Then I checked whether the candidate could still win the games v17 had won against five other bots.
 
-The older variants are v2, v3, P14, D06 and E05. They share code with v8, so performance against them is not an estimate of public rank. The reference controllers were the starter, Hunter, Holder, Brawler and Random.
+![Of 300 matched games, v18 gave up six wins against Brawler, five against Starter, four against Hunter and two against Holder.](assets/panel.png)
 
-[Download paired results for all 1,800 games](evaluation-v8.csv). Each row records two results from the candidate's perspective. A win is 1, a loss is -1 and a draw is 0. All replays verified locally. The seed is generated with `Math.imul(index, 2654435761) >>> 0`. The direct, reference and older-variant batches start at indices 630158, 640003 and 710032 respectively.
+**All 17 reversals favored v17.** They clustered on just four nature maps. On seed `681784055`, v17 beat Brawler from both starting sides and v18 lost from both. You can replay that case locally.
 
-[View the previous public controller](https://github.com/BernardoCarvajal/ronda-battle-training/blob/18ef535156fe4331a804c71a6b5e85b7e768851e/ronda.js).
+| Candidate | Opponent | Series won | Lost | Tied |
+| --- | --- | ---: | ---: | ---: |
+| v17 | v9 | 81 | 36 | 183 |
+| v17 | v15 | 21 | 12 | 267 |
+| v17 | v16 | 18 | 12 | 270 |
+| v18 | v17 | 23 | 12 | 265 |
 
-## Version 4
+The first three rows share 300 maps. The fourth uses a fresh set of 300. The separate control panel used another 30 maps, five opponents and both starting sides. These are local results under Armor s3.0.1. The live ladder has its own pool of opponents.
 
-Ronda v4 keeps moving through wider turns. It was selected from 50 local variants. The previous public controller is available at [363a3d7](https://github.com/BernardoCarvajal/ronda-battle-training/blob/363a3d72188a67157fa2cf89c40c1567d67ea582/ronda.js). Version 3 was a local baseline.
+## Check the results
 
-### Local results on unseen maps
+With Node.js 22, clone the repository and run the following commands. No packages or account needed.
 
-The simulator used Season 3 rules s3.0.1. Each map was played twice with starting sides swapped. All replays in these tests passed verification. Results are wins / losses / draws.
+```sh
+git clone https://github.com/BernardoCarvajal/ronda-battle-training.git
+cd ronda-battle-training
+node check.mjs --list
+```
 
-| Test | v4 | v2 |
-| --- | --- | --- |
-| Head to head, 120 maps | 143 / 97 / 0 | 97 / 143 / 0 |
-| Reference panel, first 20 maps | 189 / 10 / 1 | 180 / 20 / 0 |
-| Reference panel, 40 additional maps | 369 / 31 / 0 | 377 / 23 / 0 |
+The script checks the paired outcomes and prints each regression by opponent, seed and starting side (`l` for side 0, `r` for side 1). The [v17](evaluation-v17.csv) and [v18](evaluation-v18.csv) files contain the final duels and control games. A win scores 1, a draw 0 and a loss −1. The sign of the two-game sum determines the series. Compare versions within the same panel, since each release used different control seeds.
 
-The panel included the starter controller, Hunter, Brawler, Holder and Random. The lead reversed on the second batch. Across both batches the versions were within one win of each other. Official performance depends on the live opponent pool.
+### Replay six games
 
-For reproduction, generate each seed with `Math.imul(index, 2654435761) >>> 0`. Use indices 150043–150162 for head-to-head games, 180039–180058 for the first panel and 205001–205040 for the second. The simulator and starter are available in the [Battle.training developer guide](https://battle.training/llms.txt).
+Download the official [simulator](https://api.battle.training/sdk/arena-sim.mjs) and [rules](https://api.battle.training/api/rules?version=s3.0.1) as `arena-sim.mjs` and `league-rules.json`. Inspect the simulator before running it. The tested simulator SHA-256 was `e1bb4b8845628237f9a420ae9f248d3b99ba227094936a4769385b6d78c8184a`. The upstream file can change.
 
-[Download the paired results](evaluation-v4.csv) for all 1,440 games in the table. Each row contains both starting sides for the same candidate, opponent and seed. The values are 1 for a win, 0 for a draw and -1 for a loss from the candidate's perspective. The CSV uses the simulator name controller for the starter.
+```sh
+node replay.mjs arena-sim.mjs league-rules.json
+```
+
+This runs the two Hunter games above and four Brawler games, checks the rules hash, verifies each replay and compares each outcome with its CSV row.
+
+[Earlier releases and datasets](history.md) · [Battle.training developer guide](https://battle.training/llms.txt)
+
+## Contributing
+
+If you find a map that breaks a routing decision, open an issue with the seed, opponent and starting side. If you use the paired tests in your own bot project, a GitHub star helps other developers find them.
+
+Built by Bernardo Carvajal with OpenAI Codex for the [Battle.training bot bounty](https://promotedby.ai/opportunities/battle-training-b13h). Payment depends on qualification and sponsor approval.

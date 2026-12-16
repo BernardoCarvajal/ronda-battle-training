@@ -163,8 +163,39 @@ function plan(obs) {
 // Speeds are fixed-point cells/tick. On nature maps graph distances count
 // grid steps; elsewhere the graph uses tenths of a terrain-adjusted cell.
 let rules, revised, plannedAt, priorIds;
-const horizon = 900, requiredGain = 0.25, cadence = 32;
-function forecast(piece, goal, distance, tick) {
+// Ronda v17 (yield17). Infer scoring patterns only from public zone ownership and scores.
+const bias = 3.2, observeFrom = 640, earlyPlan = true;
+let adapting, pressure, previousGap, streak, lastSample;
+function resetTrend(n) {
+  pressure = new Array(n).fill(0);
+  previousGap = streak = 0;
+  adapting = false;
+  lastSample = -64;
+}
+function trackScore(obs) {
+  if (obs.tick - lastSample < 64) return;
+  lastSample = obs.tick;
+  const gap = obs.score[1-team] - obs.score[team];
+  // Two consecutive samples to enter or leave the alternative policy.
+  if (gap > previousGap) streak = Math.min(2, Math.max(0, streak) + 1);
+  else streak = Math.max(-2, Math.min(0, streak) - 1);
+  previousGap = gap;
+  for (let j=0; j<pressure.length; ++j) {
+    const held = obs.objectives[j].owner === 1-team;
+    pressure[j] = pressure[j] * 0.75 + (held ? 0.25 : 0);
+  }
+  const was = adapting;
+  if (gap <= 0 || streak <= -2) adapting = false;
+  else if (obs.tick >= observeFrom && streak >= 2) adapting = true;
+  if (was !== adapting) plannedAt = -Infinity;
+}
+function adjustedWeight(weight, i) {
+  return adapting ? weight * (1 + bias * pressure[i]) : weight;
+}
+
+const cadence = 32;
+let useV12, horizon, requiredGain, predictFrom, lookAhead;
+function forecast(piece, goal, distance, tick, index) {
   if (distance < 0) return null;
   const spec = rules.units[piece.kind];
   const travel = Math.ceil(distance * (grid.family === "nature" ? 1.3 : 0.1) *
@@ -173,7 +204,7 @@ function forecast(piece, goal, distance, tick) {
   const arrival = Math.max(tick + travel, centre ? rules.objectives.centreOpensAt : 0);
   const remaining = Math.max(0, rules.maxTicks - arrival);
   const duration = Math.min(remaining, Math.max(0, tick + horizon - arrival));
-  const perTick = goal.weight;
+  const perTick = adjustedWeight(goal.weight, index);
   // Short-term projection plus a smaller contribution from later ticks.
   const value = perTick * (duration + 0.04 * (remaining-duration));
   return {arrival, remaining, value, bonus:spec.captureWeight === 2 ? value : 0};
@@ -225,7 +256,7 @@ function revise(obs,reference) {
       pieces.every((p,i)=>p.id===priorIds[i])) return revised;
   const matrix=pieces.map(p=>{
     const start=cell(p.x,p.y);
-    return routes.map((r,j)=>forecast(p,obs.objectives[j],r.distance[start],obs.tick));
+    return routes.map((r,j)=>forecast(p,obs.objectives[j],r.distance[start],obs.tick,j));
   });
   const seed=pieces.map(p=>reference.get(p.id) ?? -1);
   const best=optimize(matrix,seed,routes.length);
@@ -241,6 +272,12 @@ globalThis.controller = {
     assignment = new Map(); lastPlan = -Infinity; roster = [];
     rules=h.rules; plannedAt=-Infinity; priorIds=[]; revised=null;
     grid = h.map;
+    resetTrend(h.objectives.length);
+    useV12 = grid.family === "nature" || grid.family === "bridge";
+    horizon = useV12 ? 1100 : 1400;
+    requiredGain = useV12 ? 0.08 : 0.14;
+    predictFrom = useV12 ? 1300 : 1000;
+    lookAhead = grid.family === "bridge" ? 4 : useV12 ? 3 : 2;
     team = h.side;
     speedByTile = h.rules.terrainSpeed;
     graph = buildGraph();
@@ -249,6 +286,7 @@ globalThis.controller = {
   },
   tick(obs) {
     const units = [];
+    trackScore(obs);
     // Use joint assignment only in cities. Keep the v4 fallback elsewhere.
     const greedy = grid.family !== "city";
     const occupancy = greedy ? routes.map(() => 0) : null;
@@ -264,7 +302,8 @@ globalThis.controller = {
           const steps = routes[i].distance[start];
           if (steps < 0) continue;
           const baseCost = grid.family === "nature" ? 5 : 50;
-          const score = goal.weight / ((baseCost + steps) * (1 + 100 * occupancy[i]));
+          const weight = grid.family === "nature" && goal.weight === 4 ? 6 : goal.weight;
+          const score = adjustedWeight(weight, i) / ((baseCost + steps) * (1 + 100 * occupancy[i]));
           if (score > bestScore) { chosen = i; bestScore = score; }
         }
         if (chosen < 0) continue;
@@ -275,7 +314,7 @@ globalThis.controller = {
       }
       reference.set(piece.id,chosen);
     }
-    const enabled = obs.canMove && obs.tick >= 1000 && obs.score[team]<obs.score[1-team];
+    const enabled = obs.canMove && (obs.tick >= predictFrom || (earlyPlan && adapting)) && obs.score[team]<obs.score[1-team];
     const choices = (enabled && revise(obs,reference)) || reference;
     for (const piece of obs.units) {
       if (!piece.alive) continue;
@@ -290,13 +329,16 @@ globalThis.controller = {
         order.aimAt = [closest.x, closest.y];
         order.fire = piece.reload === 0 ? order.aimAt : false;
       }
-      const chosen = choices.get(piece.id);
+      let chosen = choices.get(piece.id);
       if (!(chosen>=0) || !obs.canMove) continue;
       const start = cell(piece.x,piece.y);
       const goal = obs.objectives[chosen];
-      if (Math.hypot(goal.x - piece.x, goal.y - piece.y) < goal.radius * 0.9) continue;
+      const open=goal.state==="empty";
+      const mine=goal.owner===team;
+      const stop=useV12 ? 0.95 : mine ? 0.9 : open ? 0.98 : 0.7;
+      if (Math.hypot(goal.x - piece.x, goal.y - piece.y) < goal.radius * stop) continue;
       let next = routes[chosen].next[start];
-      for (let look = 0; next >= 0 && look < (grid.family === "nature" ? 7 : 2); look++) {
+      for (let look = 0; next >= 0 && look < lookAhead; look++) {
         const ahead = routes[chosen].next[next];
         if (ahead < 0 || !clearRay(piece.x/TILE,piece.y/TILE,ahead)) break;
         next = ahead;
@@ -311,7 +353,3 @@ globalThis.controller = {
     return { tick: obs.tick, units };
   }
 };
-
-
-
-
